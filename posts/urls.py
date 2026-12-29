@@ -10,28 +10,30 @@ urlpatterns = [
     path('project.html', views.project, name='project'),
     path('feedback.html', views.feedback, name='feedback'),
 
-    # Create post (login required — enforced in the view)
+    # Post CRUD
     path('create/', views.create, name='create'),
     path('create.html', views.create, name='create_html'),
-
-    # Edit and delete (login required + ownership — enforced in views)
+    path('posts/<int:post_id>/', views.post_detail, name='post_detail'),
     path('posts/<int:post_id>/edit/', views.edit_post, name='edit_post'),
     path('posts/<int:post_id>/delete/', views.delete_post, name='delete_post'),
 
-    # Dashboard (login required)
+    # Dashboard & profiles
     path('dashboard/', views.dashboard, name='dashboard'),
-
-    # Public user profiles
     path('users/<str:username>/', views.public_profile, name='public_profile'),
 
-    # Post detail, like, and comments
-    path('posts/<int:post_id>/', views.post_detail, name='post_detail'),
-    path('posts/<int:post_id>/like/', views.toggle_like, name='toggle_like'),
+    # Simple comments
     path('posts/<int:post_id>/comments/', views.add_comment, name='add_comment'),
     path('posts/<int:post_id>/comments/<int:comment_id>/edit/', views.edit_comment, name='edit_comment'),
     path('posts/<int:post_id>/comments/<int:comment_id>/delete/', views.delete_comment, name='delete_comment'),
 
-    # JSON API used by script.js
+    # Structured feedback (Q&A)
+    path('posts/<int:post_id>/feedback/', views.add_structured_feedback, name='add_structured_feedback'),
+    path('posts/<int:post_id>/feedback/<int:feedback_id>/delete/', views.delete_structured_feedback, name='delete_structured_feedback'),
+
+    # Polymorphic 5-star ratings (post | comment | feedback)
+    path('rate/<str:target_type>/<int:object_id>/', views.rate_object, name='rate_object'),
+
+    # JSON API
     path('api/posts/', views.api_posts, name='api_posts'),
-    path('api/posts/<int:post_id>/like/', views.toggle_like, name='api_toggle_like'),
+    path('api/rate/<str:target_type>/<int:object_id>/', views.rate_object, name='api_rate_object'),
 ]

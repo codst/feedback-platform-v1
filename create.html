@@ -50,31 +50,70 @@
                 If JS is disabled, the form falls back to a standard POST to /create/.
                 Both paths require authentication — enforced in the view, not the template.
             #}
-            <form id="create-form" method="post" action="{% url 'create' %}">
+            <form id="post-editor-form" method="post" action="{% url 'create' %}" novalidate>
                 {% csrf_token %}
+
                 <div class="form-group">
-                    <label for="post-title">Title</label>
-                    <input type="text" id="post-title" name="title" placeholder="What's your idea?" required
-                        value="{{ form.title.value|default:'' }}">
-                    {% if form.title.errors %}
-                    <div class="field-error">
-                        {% for error in form.title.errors %}<div>{{ error }}</div>{% endfor %}
-                    </div>
-                    {% endif %}
+                    <label for="{{ form.title.id_for_label }}">Title</label>
+                    {{ form.title }}
+                    {% for error in form.title.errors %}
+                    <div class="field-error">{{ error }}</div>
+                    {% endfor %}
                 </div>
 
                 <div class="form-group">
-                    <label for="post-content">Content</label>
-                    <textarea id="post-content" name="content" placeholder="Share the details..."
-                        required>{{ form.content.value|default:'' }}</textarea>
-                    {% if form.content.errors %}
-                    <div class="field-error">
-                        {% for error in form.content.errors %}<div>{{ error }}</div>{% endfor %}
-                    </div>
-                    {% endif %}
+                    <label for="{{ form.project_url.id_for_label }}">Project URL <span class="label-note">(optional)</span></label>
+                    {{ form.project_url }}
+                    {% for error in form.project_url.errors %}
+                    <div class="field-error">{{ error }}</div>
+                    {% endfor %}
                 </div>
 
-                <button type="submit" class="publish-btn">Publish</button>
+                <div class="form-group">
+                    <label for="{{ form.body.id_for_label }}">Body</label>
+                    {{ form.body }}
+                    {% for error in form.body.errors %}
+                    <div class="field-error">{{ error }}</div>
+                    {% endfor %}
+                </div>
+
+                <fieldset class="question-builder" id="question-builder">
+                    <legend>Feedback Questions <span class="label-note">(optional)</span></legend>
+                    {{ question_formset.management_form }}
+                    {% for err in question_formset.non_form_errors %}
+                    <div class="field-error">{{ err }}</div>
+                    {% endfor %}
+
+                    <div id="question-rows">
+                        {% for q_form in question_formset %}
+                        <div class="question-row">
+                            {% for hidden in q_form.hidden_fields %}{{ hidden }}{% endfor %}
+                            {{ q_form.text }}
+                            {% if q_form.instance.pk %}
+                            <label class="delete-flag">{{ q_form.DELETE }} remove</label>
+                            {% else %}
+                            <button type="button" class="remove-question-btn">Remove</button>
+                            {% endif %}
+                            {% for error in q_form.text.errors %}
+                            <div class="field-error">{{ error }}</div>
+                            {% endfor %}
+                        </div>
+                        {% endfor %}
+                    </div>
+
+                    <template id="empty-question-template">
+                        <div class="question-row">
+                            {{ question_formset.empty_form.text }}
+                            <button type="button" class="remove-question-btn">Remove</button>
+                        </div>
+                    </template>
+
+                    <button type="button" id="add-question-btn" class="util-btn">+ Add Question</button>
+                </fieldset>
+
+                <div class="form-row">
+                    <button type="submit" class="publish-btn">Publish</button>
+                </div>
             </form>
 
             <div id="form-error" style="color: #d32f2f; margin-top: 16px; display: none;"></div>

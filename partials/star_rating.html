@@ -1,0 +1,29 @@
+<div class="rating-widget"
+     data-target-type="{{ target_type }}"
+     data-object-id="{{ object_id }}"
+     data-rate-url="{% url 'rate_object' target_type object_id %}">
+    {% if user.is_authenticated %}
+    <form method="post" action="{% url 'rate_object' target_type object_id %}" class="rating-form inline-form">
+        {% csrf_token %}
+        <span class="star-group" role="group" aria-label="Rate 1 to 5 stars">
+            {% for n in "12345" %}
+            {% with score=forloop.counter %}
+            <button type="submit"
+                    name="score"
+                    value="{{ score }}"
+                    class="star-btn {% if user_rating and user_rating >= score %}is-selected{% endif %}"
+                    aria-label="Rate {{ score }} star{{ score|pluralize }}"
+                    title="Rate {{ score }}/5">{% if user_rating and user_rating >= score %}&#9733;{% else %}&#9734;{% endif %}</button>
+            {% endwith %}
+            {% endfor %}
+        </span>
+    </form>
+    {% else %}
+    <a href="{% url 'login' %}?next={{ request.path|urlencode }}"
+       class="star-login-link"
+       title="Log in to rate">&#9734;&#9734;&#9734;&#9734;&#9734;</a>
+    {% endif %}
+    <span class="rating-summary">
+        {% if rating_count > 0 %}{{ avg_rating|floatformat:1 }}/5 ({{ rating_count }}){% else %}unrated (0){% endif %}
+    </span>
+</div>

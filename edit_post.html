@@ -41,39 +41,73 @@
         </ul>
         {% endif %}
 
-        <section class="auth-card">
+        <section>
             <h1>Edit Post</h1>
 
-            <form method="post" action="{% url 'edit_post' post.id %}" novalidate>
+            <form id="post-editor-form" method="post" action="{% url 'edit_post' post.id %}" novalidate>
                 {% csrf_token %}
 
                 <div class="form-group">
                     <label for="{{ form.title.id_for_label }}">Title</label>
                     {{ form.title }}
-                    {% if form.title.errors %}
-                    <div class="field-error">
-                        {% for error in form.title.errors %}
-                        <div>{{ error }}</div>
-                        {% endfor %}
-                    </div>
-                    {% endif %}
+                    {% for error in form.title.errors %}
+                    <div class="field-error">{{ error }}</div>
+                    {% endfor %}
                 </div>
 
                 <div class="form-group">
-                    <label for="{{ form.content.id_for_label }}">Content</label>
-                    {{ form.content }}
-                    {% if form.content.errors %}
-                    <div class="field-error">
-                        {% for error in form.content.errors %}
-                        <div>{{ error }}</div>
+                    <label for="{{ form.project_url.id_for_label }}">Project URL <span class="label-note">(optional)</span></label>
+                    {{ form.project_url }}
+                    {% for error in form.project_url.errors %}
+                    <div class="field-error">{{ error }}</div>
+                    {% endfor %}
+                </div>
+
+                <div class="form-group">
+                    <label for="{{ form.body.id_for_label }}">Body</label>
+                    {{ form.body }}
+                    {% for error in form.body.errors %}
+                    <div class="field-error">{{ error }}</div>
+                    {% endfor %}
+                </div>
+
+                <fieldset class="question-builder" id="question-builder">
+                    <legend>Feedback Questions <span class="label-note">(optional)</span></legend>
+                    {{ question_formset.management_form }}
+                    {% for err in question_formset.non_form_errors %}
+                    <div class="field-error">{{ err }}</div>
+                    {% endfor %}
+
+                    <div id="question-rows">
+                        {% for q_form in question_formset %}
+                        <div class="question-row">
+                            {% for hidden in q_form.hidden_fields %}{{ hidden }}{% endfor %}
+                            {{ q_form.text }}
+                            {% if q_form.instance.pk %}
+                            <label class="delete-flag">{{ q_form.DELETE }} remove</label>
+                            {% else %}
+                            <button type="button" class="remove-question-btn">Remove</button>
+                            {% endif %}
+                            {% for error in q_form.text.errors %}
+                            <div class="field-error">{{ error }}</div>
+                            {% endfor %}
+                        </div>
                         {% endfor %}
                     </div>
-                    {% endif %}
-                </div>
+
+                    <template id="empty-question-template">
+                        <div class="question-row">
+                            {{ question_formset.empty_form.text }}
+                            <button type="button" class="remove-question-btn">Remove</button>
+                        </div>
+                    </template>
+
+                    <button type="button" id="add-question-btn" class="util-btn">+ Add Question</button>
+                </fieldset>
 
                 <div class="form-row">
                     <button type="submit" class="submit-btn">Save Changes</button>
-                    <a href="{% url 'dashboard' %}" class="cancel-link">Cancel</a>
+                    <a href="{% url 'post_detail' post.id %}" class="cancel-link">Cancel</a>
                 </div>
             </form>
         </section>
@@ -83,6 +117,7 @@
         <p>Your Platform</p>
     </footer>
 
+    <script src="/script.js"></script>
 </body>
 
 </html>

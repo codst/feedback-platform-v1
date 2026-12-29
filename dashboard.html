@@ -69,8 +69,13 @@
                         </form>
                     </div>
                 </div>
-                <p class="post-content-preview">{{ post.content|truncatewords:30 }}</p>
-                <p class="post-meta">Posted on {{ post.created_at|date:"N j, Y" }}</p>
+                <p class="post-content-preview">{{ post.body|truncatewords:30 }}</p>
+                <p class="post-meta">
+                    Posted on {{ post.created_at|date:"Y-m-d" }}
+                    &middot; {% if post.rating_count %}{{ post.avg_rating|floatformat:1 }}/5 ({{ post.rating_count }}){% else %}unrated{% endif %}
+                    &middot; {{ post.comments_count }} comment{{ post.comments_count|pluralize }}
+                    {% if post.question_count %}&middot; {{ post.feedback_count }} Q&amp;A{% endif %}
+                </p>
             </article>
             {% endfor %}
             {% else %}

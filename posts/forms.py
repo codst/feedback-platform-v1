@@ -1,28 +1,24 @@
 from django import forms
-from .models import Post, Comment
+from django.forms import inlineformset_factory
+from .models import Comment, Post, PostQuestion
 
 
 class PostForm(forms.ModelForm):
-    """
-    ModelForm for creating and editing posts.
-
-    Key points for a Django learner:
-    - ModelForm automatically generates fields from the model.
-    - We only expose 'title' and 'content'. The 'author' field is NEVER
-    included here — it is always set from request.user in the view.
-    This makes it impossible for a user to forge authorship via the form.
-    """
     class Meta:
         model = Post
-        fields = ['title', 'content']
+        fields = ['title', 'project_url', 'body']
         widgets = {
             'title': forms.TextInput(attrs={
-                'placeholder': "What's your idea?",
+                'placeholder': "What's your project?",
                 'id': 'post-title',
             }),
-            'content': forms.Textarea(attrs={
-                'placeholder': 'Share the details...',
-                'id': 'post-content',
+            'project_url': forms.URLInput(attrs={
+                'placeholder': 'https://example.com (optional)',
+                'id': 'post-project-url',
+            }),
+            'body': forms.Textarea(attrs={
+                'placeholder': 'Describe what you built and what kind of feedback helps most...',
+                'id': 'post-body',
             }),
         }
         error_messages = {
@@ -30,8 +26,11 @@ class PostForm(forms.ModelForm):
                 'required': 'Please enter a title.',
                 'max_length': 'Title must be 200 characters or fewer.',
             },
-            'content': {
-                'required': 'Please enter some content.',
+            'project_url': {
+                'invalid': 'Enter a valid http:// or https:// URL.',
+            },
+            'body': {
+                'required': 'Please enter a description.',
             },
         }
 
@@ -39,30 +38,50 @@ class PostForm(forms.ModelForm):
         title = self.cleaned_data.get('title', '').strip()
         if not title:
             raise forms.ValidationError('Please enter a title.')
-        if len(title) > 200:
-            raise forms.ValidationError('Title must be 200 characters or fewer.')
         return title
 
-    def clean_content(self):
-        content = self.cleaned_data.get('content', '').strip()
-        if not content:
-            raise forms.ValidationError('Please enter some content.')
-        return content
+    def clean_project_url(self):
+        return (self.cleaned_data.get('project_url') or '').strip()
+
+    def clean_body(self):
+        body = self.cleaned_data.get('body', '').strip()
+        if not body:
+            raise forms.ValidationError('Please enter a description.')
+        return body
+
+
+class PostQuestionForm(forms.ModelForm):
+    class Meta:
+        model = PostQuestion
+        fields = ['text']
+        widgets = {
+            'text': forms.TextInput(attrs={
+                'placeholder': 'e.g. Is the onboarding flow clear on mobile?',
+                'class': 'question-input',
+            }),
+        }
+
+    def clean_text(self):
+        return self.cleaned_data.get('text', '').strip()
+
+
+PostQuestionFormSet = inlineformset_factory(
+    Post,
+    PostQuestion,
+    form=PostQuestionForm,
+    extra=0,
+    can_delete=True,
+    validate_min=False,
+)
 
 
 class CommentForm(forms.ModelForm):
-    """
-    ModelForm for creating and editing comments.
-
-    'author' and 'post' are never included in the form fields.
-    They are always assigned server-side from request.user and the URL post_id.
-    """
     class Meta:
         model = Comment
         fields = ['content']
         widgets = {
             'content': forms.Textarea(attrs={
-                'placeholder': 'Share constructive feedback: What works well? What could be improved? Ideas for next steps...',
+                'placeholder': 'Leave a quick freeform comment...',
                 'id': 'comment-content',
                 'rows': 3,
             }),
@@ -78,6 +97,42 @@ class CommentForm(forms.ModelForm):
         content = self.cleaned_data.get('content', '').strip()
         if not content:
             raise forms.ValidationError('Comment cannot be empty.')
-        if len(content) > 2000:
-            raise forms.ValidationError('Comment must be 2000 characters or fewer.')
         return content
+
+
+class StructuredFeedbackForm(forms.Form):
+    """
+    Dynamically generates one required Textarea per PostQuestion.
+    Fails validation unless every question on the post has a non-empty answer.
+    """
+    def __init__(self, *args, questions, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.questions = list(questions)
+        for q in self.questions:
+            self.fields[f'q_{q.id}'] = forms.CharField(
+                label=q.text,
+                max_length=2000,
+                required=True,
+                widget=forms.Textarea(attrs={
+                    'rows': 2,
+                    'placeholder': 'Your answer...',
+                    'class': 'qa-answer-input',
+                }),
+                error_messages={
+                    'required': 'Please answer this question.',
+                    'max_length': 'Answer must be 2000 characters or fewer.',
+                },
+            )
+
+    def clean(self):
+        cleaned = super().clean()
+        if not self.questions:
+            raise forms.ValidationError('This post has no feedback questions.')
+        for q in self.questions:
+            key = f'q_{q.id}'
+            val = (cleaned.get(key) or '').strip()
+            if not val:
+                self.add_error(key, 'Please answer this question.')
+            else:
+                cleaned[key] = val
+        return cleaned

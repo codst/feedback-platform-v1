@@ -57,41 +57,31 @@
                 {% for post in posts %}
                 <article class="explore-post-card" data-post-id="{{ post.id }}">
                     <h3><a href="{% url 'post_detail' post.id %}" class="post-title-link">{{ post.title }}</a></h3>
-                    <p class="post-content-preview">{{ post.content|truncatewords:40 }}</p>
+                    <p class="post-content-preview">{{ post.body|truncatewords:40 }}</p>
                     <p class="post-meta">
                         {% if post.author %}
                         by <a href="{% url 'public_profile' post.author.username %}">{{ post.author.username }}</a>
                         {% else %}
                         by Unknown author
                         {% endif %}
-                        &middot; {{ post.created_at|date:"N j, Y" }}
+                        &middot; {{ post.created_at|date:"Y-m-d" }}
                     </p>
 
                     <div class="post-card-actions">
-                        {% if user.is_authenticated %}
-                        <form method="post" action="{% url 'toggle_like' post.id %}" class="like-form inline-form" data-post-id="{{ post.id }}">
-                            {% csrf_token %}
-                            <button type="submit" class="like-btn {% if post.has_liked %}liked{% endif %}" aria-label="Like post">
-                                <span class="like-icon">{% if post.has_liked %}♥{% else %}♡{% endif %}</span>
-                                <span class="like-text">{% if post.has_liked %}Liked{% else %}Like{% endif %}</span>
-                                <span class="like-count">({{ post.likes_count }})</span>
-                            </button>
-                        </form>
-                        {% else %}
-                        <a href="{% url 'login' %}?next={% url 'post_detail' post.id %}" class="like-btn" title="Log in to like">
-                            <span class="like-icon">♡</span>
-                            <span class="like-text">Like</span>
-                            <span class="like-count">({{ post.likes_count }})</span>
-                        </a>
-                        {% endif %}
+                        {% include "partials/star_rating.html" with target_type="post" object_id=post.id avg_rating=post.avg_rating rating_count=post.rating_count user_rating=post.user_rating %}
 
                         <a href="{% url 'post_detail' post.id %}#comments" class="action-item comment-action-link">
-                            <span class="comment-icon">💬</span>
                             <span class="comment-count-text">{{ post.comments_count }} comment{{ post.comments_count|pluralize }}</span>
                         </a>
 
+                        {% if post.question_count %}
+                        <a href="{% url 'post_detail' post.id %}#structured-feedback" class="action-item comment-action-link">
+                            <span>{{ post.feedback_count }} Q&amp;A</span>
+                        </a>
+                        {% endif %}
+
                         <button type="button" class="share-btn" data-share-title="{{ post.title|escape }}" data-share-url="{{ request.scheme }}://{{ request.get_host }}{% url 'post_detail' post.id %}">
-                            <span class="share-icon">↗</span>
+                            <span class="share-icon">&#8599;</span>
                             <span class="share-text">Share</span>
                         </button>
                         <span class="share-toast" style="display: none;">Link copied!</span>

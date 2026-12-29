@@ -1,39 +1,104 @@
 import json
+from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
-from django.contrib import messages
-from django.http import JsonResponse, Http404
-from django.shortcuts import render, redirect, get_object_or_404
+from django.contrib.contenttypes.models import ContentType
+from django.db import transaction
+from django.db.models import Count
+from django.http import Http404, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_POST, require_http_methods
-from django.db.models import Count
-from django.urls import reverse
-from .forms import PostForm, CommentForm
-from .models import Post, Like, Comment
+
+from .forms import CommentForm, PostForm, PostQuestionFormSet, StructuredFeedbackForm
+from .models import Comment, Post, PostQuestion, QuestionAnswer, Rating, StructuredFeedback
+from .utils import RATEABLE_MODELS, attach_ratings, build_project_preview, get_rating_summary
 
 User = get_user_model()
 
 
+def _wants_json(request):
+    return (
+        request.path.startswith('/api/')
+        or request.headers.get('x-requested-with') == 'XMLHttpRequest'
+        or 'application/json' in request.headers.get('Accept', '')
+        or bool(request.content_type and 'application/json' in request.content_type)
+    )
+
+
+def _post_detail_context(request, post, comment_form=None, feedback_form=None):
+    questions = list(post.questions.all())
+    comments = list(post.comments.select_related('author').all())
+    feedbacks = list(
+        post.structured_feedbacks.select_related('author')
+        .prefetch_related('answers__question')
+        .all()
+    )
+
+    attach_ratings([post], Post, 'post', request.user)
+    attach_ratings(comments, Comment, 'comment', request.user)
+    attach_ratings(feedbacks, StructuredFeedback, 'feedback', request.user)
+
+    if comment_form is None:
+        comment_form = CommentForm()
+    if feedback_form is None and questions:
+        feedback_form = StructuredFeedbackForm(questions=questions)
+
+    return {
+        'post': post,
+        'project_preview': build_project_preview(post.project_url),
+        'questions': questions,
+        'comments': comments,
+        'comment_count': len(comments),
+        'structured_feedbacks': feedbacks,
+        'feedback_count': len(feedbacks),
+        'comment_form': comment_form,
+        'feedback_form': feedback_form,
+        'share_url': request.build_absolute_uri(reverse('post_detail', args=[post.id])),
+    }
+
+
+def _save_question_formset(formset, post):
+    """Save non-empty questions with sequential order and delete flagged rows."""
+    order = 0
+    for q_form in formset.forms:
+        if not q_form.cleaned_data:
+            continue
+        if q_form.cleaned_data.get('DELETE'):
+            if q_form.instance.pk:
+                q_form.instance.delete()
+            continue
+        text = q_form.cleaned_data.get('text', '').strip()
+        if not text:
+            if q_form.instance.pk:
+                q_form.instance.delete()
+            continue
+        question = q_form.save(commit=False)
+        question.post = post
+        question.text = text
+        question.order = order
+        question.save()
+        order += 1
+
+
 # ---------------------------------------------------------------------------
-# Public views (no login required)
+# Public views
 # ---------------------------------------------------------------------------
 
 @require_http_methods(["GET", "HEAD"])
 @ensure_csrf_cookie
 def index(request):
-    """Homepage: shows the hero section and the Explore section with all posts."""
-    posts = Post.objects.select_related('author').annotate(
-        likes_count=Count('likes', distinct=True),
-        comments_count=Count('comments', distinct=True),
-    ).order_by('-created_at', '-id')
-    user_liked_post_ids = set()
-    if request.user.is_authenticated:
-        user_liked_post_ids = set(
-            Like.objects.filter(user=request.user).values_list('post_id', flat=True)
+    posts = (
+        Post.objects.select_related('author')
+        .annotate(
+            comments_count=Count('comments', distinct=True),
+            feedback_count=Count('structured_feedbacks', distinct=True),
+            question_count=Count('questions', distinct=True),
         )
-    for p in posts:
-        p.has_liked = p.id in user_liked_post_ids
-
+        .order_by('-created_at', '-id')
+    )
+    posts = attach_ratings(posts, Post, 'post', request.user)
     return render(request, 'index.html', {'posts': posts})
 
 
@@ -44,11 +109,6 @@ def explore(request):
 
 @require_http_methods(["GET", "HEAD"])
 def project(request):
-    """
-    Legacy/fallback project route.
-    If ?id=X is present, validates that it is numeric and redirects to /posts/X/.
-    Otherwise, redirects to the latest post or explore.
-    """
     post_id = request.GET.get('id')
     if post_id and post_id.isdigit():
         return redirect('post_detail', post_id=int(post_id))
@@ -66,171 +126,94 @@ def feedback(request):
 @require_http_methods(["GET", "HEAD"])
 @ensure_csrf_cookie
 def post_detail(request, post_id):
-    """
-    Dedicated post page showing full content, likes, comments, and sharing.
-    Stable and directly accessible by URL (/posts/<post_id>/).
-    """
     post = get_object_or_404(Post.objects.select_related('author'), id=post_id)
-    comments = post.comments.select_related('author').all()
-    like_count = post.likes.count()
-    comment_count = comments.count()
-    has_liked = False
-    if request.user.is_authenticated:
-        has_liked = post.likes.filter(user=request.user).exists()
-
-    comment_form = CommentForm()
-    share_url = request.build_absolute_uri()
-
-    return render(request, 'project.html', {
-        'post': post,
-        'comments': comments,
-        'like_count': like_count,
-        'comment_count': comment_count,
-        'has_liked': has_liked,
-        'comment_form': comment_form,
-        'share_url': share_url,
-    })
+    return render(request, 'project.html', _post_detail_context(request, post))
 
 
 @require_http_methods(["GET", "HEAD"])
 def public_profile(request, username):
-    """
-    Public profile page for any registered user.
-    URL: /users/<username>/
-    - Resolves username to a User object (404 if not found).
-    - Shows only the user's username and their posts.
-    - Never exposes email, password data, or any private field.
-    """
     profile_user = get_object_or_404(User, username=username)
-    user_posts = Post.objects.filter(author=profile_user).select_related('author').annotate(
-        likes_count=Count('likes', distinct=True),
-        comments_count=Count('comments', distinct=True),
-    ).order_by('-created_at', '-id')
+    user_posts = (
+        Post.objects.filter(author=profile_user)
+        .select_related('author')
+        .annotate(
+            comments_count=Count('comments', distinct=True),
+            feedback_count=Count('structured_feedbacks', distinct=True),
+        )
+        .order_by('-created_at', '-id')
+    )
+    user_posts = attach_ratings(user_posts, Post, 'post', request.user)
     return render(request, 'profile.html', {
         'profile_user': profile_user,
         'user_posts': user_posts,
     })
 
 
-
 # ---------------------------------------------------------------------------
-# Create post (login required)
+# Post CRUD (login required)
 # ---------------------------------------------------------------------------
 
 @login_required
 @require_http_methods(["GET", "POST", "HEAD"])
 @ensure_csrf_cookie
 def create(request):
-    """
-    Post creation view. Requires authentication.
-
-    Key security points:
-    - @login_required redirects anonymous users to the login page.
-    - The author is ALWAYS set to request.user on the server.
-    - The form never accepts an author field from the client.
-    """
     if request.method == 'POST':
         form = PostForm(request.POST)
-        if form.is_valid():
-            post = form.save(commit=False)  # Don't write to DB yet
-            post.author = request.user       # Assign the authenticated user as author
-            post.save()
+        question_formset = PostQuestionFormSet(request.POST, prefix='questions')
+        if form.is_valid() and question_formset.is_valid():
+            with transaction.atomic():
+                post = form.save(commit=False)
+                post.author = request.user
+                post.save()
+                question_formset.instance = post
+                _save_question_formset(question_formset, post)
             messages.success(request, f'Your post "{post.title}" has been published!')
-            return redirect('/#explore')
-        # Form invalid — fall through to render with errors
+            return redirect('post_detail', post_id=post.id)
     else:
         form = PostForm()
+        question_formset = PostQuestionFormSet(prefix='questions')
 
-    return render(request, 'create.html', {'form': form})
+    return render(request, 'create.html', {
+        'form': form,
+        'question_formset': question_formset,
+    })
 
-
-# ---------------------------------------------------------------------------
-# Edit post (login required + ownership check)
-# ---------------------------------------------------------------------------
 
 @login_required
 @require_http_methods(["GET", "POST", "HEAD"])
 def edit_post(request, post_id):
-    """
-    Edit an existing post. Requires login AND ownership.
-
-    The ownership check uses get_object_or_404(Post, id=post_id, author=request.user).
-    This single query both retrieves the post AND verifies ownership.
-    If the post exists but belongs to another user, Django returns 404 —
-    not 403, deliberately, to avoid leaking that the post exists.
-    """
     post = get_object_or_404(Post, id=post_id, author=request.user)
 
-    is_json = (
-        request.path.startswith('/api/') or
-        request.headers.get('x-requested-with') == 'XMLHttpRequest' or
-        'application/json' in request.headers.get('Accept', '') or
-        (request.content_type and 'application/json' in request.content_type)
-    )
-
     if request.method == 'POST':
-        if request.content_type and 'application/json' in request.content_type:
-            try:
-                body = json.loads(request.body.decode('utf-8'))
-                title = body.get('title', '').strip()
-                content = body.get('content', '').strip()
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                return JsonResponse({'error': 'Invalid JSON data.'}, status=400)
-            form = PostForm({'title': title, 'content': content}, instance=post)
-        else:
-            form = PostForm(request.POST, instance=post)
-
-        if form.is_valid():
-            updated_post = form.save(commit=False)
-            updated_post.author = request.user  # Server-enforced: author can never be changed
-            updated_post.save()
+        form = PostForm(request.POST, instance=post)
+        question_formset = PostQuestionFormSet(request.POST, instance=post, prefix='questions')
+        if form.is_valid() and question_formset.is_valid():
+            with transaction.atomic():
+                updated_post = form.save(commit=False)
+                updated_post.author = request.user
+                updated_post.save()
+                _save_question_formset(question_formset, updated_post)
             messages.success(request, f'Your post "{updated_post.title}" has been updated.')
-            if is_json:
-                return JsonResponse({
-                    'success': True,
-                    'message': 'Post updated successfully.',
-                    'post': {
-                        'id': updated_post.id,
-                        'title': updated_post.title,
-                        'content': updated_post.content,
-                    }
-                })
-            return redirect('dashboard')
-
-        if is_json:
-            errors = [err for errlist in form.errors.values() for err in errlist]
-            return JsonResponse({'error': ' '.join(errors)}, status=400)
+            return redirect('post_detail', post_id=updated_post.id)
     else:
         form = PostForm(instance=post)
+        question_formset = PostQuestionFormSet(instance=post, prefix='questions')
 
-    return render(request, 'edit_post.html', {'form': form, 'post': post})
+    return render(request, 'edit_post.html', {
+        'form': form,
+        'question_formset': question_formset,
+        'post': post,
+    })
 
-
-# ---------------------------------------------------------------------------
-# Delete post (login required + ownership check + POST only)
-# ---------------------------------------------------------------------------
 
 @require_POST
 def delete_post(request, post_id):
-    """
-    Delete a post. Requires login AND ownership AND a POST request.
-
-    @require_POST ensures you cannot delete a post by visiting a URL (GET).
-    The CSRF middleware protects this form from cross-site request forgery.
-    Ownership is verified server-side — no client input can override it.
-    """
-    is_json = (
-        request.path.startswith('/api/') or
-        request.headers.get('x-requested-with') == 'XMLHttpRequest' or
-        'application/json' in request.headers.get('Accept', '') or
-        (request.content_type and 'application/json' in request.content_type)
-    )
-
+    is_json = _wants_json(request)
     if not request.user.is_authenticated:
         if is_json:
             return JsonResponse(
                 {'error': 'You must be logged in to delete posts.', 'login_required': True},
-                status=401
+                status=401,
             )
         return redirect(f'/login/?next=/posts/{post_id}/delete/')
 
@@ -241,185 +224,136 @@ def delete_post(request, post_id):
 
     if is_json:
         return JsonResponse({'success': True, 'message': 'Post deleted.'})
-
     return redirect('dashboard')
 
-
-# ---------------------------------------------------------------------------
-# Dashboard (login required)
-# ---------------------------------------------------------------------------
 
 @login_required
 @require_http_methods(["GET", "HEAD"])
 def dashboard(request):
-    """
-    Personal dashboard for the authenticated user.
-
-    Always uses request.user — the user stored in the server session.
-    No user ID is accepted from the URL or request body.
-    """
-    user_posts = Post.objects.filter(author=request.user)
-    return render(request, 'dashboard.html', {
-        'user_posts': user_posts,
-    })
-
+    user_posts = Post.objects.filter(author=request.user).annotate(
+        comments_count=Count('comments', distinct=True),
+        feedback_count=Count('structured_feedbacks', distinct=True),
+        question_count=Count('questions', distinct=True),
+    )
+    user_posts = attach_ratings(user_posts, Post, 'post', request.user)
+    return render(request, 'dashboard.html', {'user_posts': user_posts})
 
 
 # ---------------------------------------------------------------------------
-# API endpoint (used by script.js on the Create page)
+# JSON API
 # ---------------------------------------------------------------------------
 
 def api_posts(request):
-    """
-    JSON API for the Explore and Create pages.
-
-    GET  /api/posts/  — public, returns all posts with author username, like count, comment count.
-    POST /api/posts/  — requires authentication; assigns author server-side.
-    """
     if request.method == 'GET':
-        posts = Post.objects.select_related('author').annotate(
-            likes_count=Count('likes', distinct=True),
-            comments_count=Count('comments', distinct=True),
-        ).order_by('-created_at', '-id')
-        user_liked_post_ids = set()
-        if request.user.is_authenticated:
-            user_liked_post_ids = set(
-                Like.objects.filter(user=request.user).values_list('post_id', flat=True)
+        posts = (
+            Post.objects.select_related('author')
+            .annotate(
+                comments_count=Count('comments', distinct=True),
+                feedback_count=Count('structured_feedbacks', distinct=True),
+                question_count=Count('questions', distinct=True),
             )
+            .order_by('-created_at', '-id')
+        )
+        posts = attach_ratings(posts, Post, 'post', request.user)
         data = [
             {
                 'id': post.id,
                 'title': post.title,
-                'content': post.content,
+                'body': post.body,
+                'project_url': post.project_url,
                 'created_at': post.created_at.isoformat(),
                 'author': post.author.username if post.author else 'Unknown author',
                 'author_profile_url': f'/users/{post.author.username}/' if post.author else None,
                 'detail_url': f'/posts/{post.id}/',
-                'likes_count': post.likes_count,
                 'comments_count': post.comments_count,
-                'has_liked': post.id in user_liked_post_ids,
+                'feedback_count': post.feedback_count,
+                'question_count': post.question_count,
+                'avg_rating': post.avg_rating,
+                'rating_count': post.rating_count,
+                'user_rating': post.user_rating,
             }
             for post in posts
         ]
         return JsonResponse({'posts': data}, status=200)
 
-    elif request.method == 'POST':
-        # Require authentication for creating posts via the API
+    if request.method == 'POST':
         if not request.user.is_authenticated:
             return JsonResponse(
                 {'error': 'You must be logged in to publish a post.', 'login_required': True},
-                status=401
+                status=401,
             )
-
-        title = ''
-        content = ''
 
         if request.content_type and 'application/json' in request.content_type:
             try:
-                body = json.loads(request.body.decode('utf-8'))
-                title = body.get('title', '').strip()
-                content = body.get('content', '').strip()
+                payload = json.loads(request.body.decode('utf-8'))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 return JsonResponse({'error': 'Invalid JSON data.'}, status=400)
+            raw_questions = payload.get('questions', [])
         else:
-            title = request.POST.get('title', '').strip()
-            content = request.POST.get('content', '').strip()
+            payload = request.POST
+            raw_questions = request.POST.getlist('questions')
 
-        if not title or not content:
-            return JsonResponse({'error': 'Please fill in both title and content.'}, status=400)
+        form = PostForm({
+            'title': payload.get('title', ''),
+            'project_url': payload.get('project_url', ''),
+            'body': payload.get('body', ''),
+        })
+        if not form.is_valid():
+            errors = [err for errs in form.errors.values() for err in errs]
+            return JsonResponse({'error': ' '.join(errors)}, status=400)
 
-        if len(title) > 200:
-            return JsonResponse({'error': 'Title must be 200 characters or fewer.'}, status=400)
+        if not isinstance(raw_questions, list):
+            return JsonResponse({'error': 'Questions must be a list.'}, status=400)
 
-        # Author is set from the session — never from the request body.
-        post = Post.objects.create(title=title, content=content, author=request.user)
+        cleaned_questions = [str(q).strip() for q in raw_questions if str(q).strip()]
+        if any(len(q) > 500 for q in cleaned_questions):
+            return JsonResponse({'error': 'Each question must be 500 characters or fewer.'}, status=400)
+
+        with transaction.atomic():
+            post = form.save(commit=False)
+            post.author = request.user
+            post.save()
+            PostQuestion.objects.bulk_create([
+                PostQuestion(post=post, text=text, order=idx)
+                for idx, text in enumerate(cleaned_questions)
+            ])
+
         return JsonResponse({
             'success': True,
             'message': 'Post published successfully.',
             'post': {
                 'id': post.id,
                 'title': post.title,
-                'content': post.content,
+                'body': post.body,
+                'project_url': post.project_url,
                 'created_at': post.created_at.isoformat(),
-                'author': post.author.username if post.author else 'Unknown author',
-                'author_profile_url': f'/users/{post.author.username}/' if post.author else None,
+                'author': post.author.username,
+                'author_profile_url': f'/users/{post.author.username}/',
                 'detail_url': f'/posts/{post.id}/',
-                'likes_count': 0,
                 'comments_count': 0,
-                'has_liked': False,
-            }
+                'feedback_count': 0,
+                'question_count': len(cleaned_questions),
+                'avg_rating': None,
+                'rating_count': 0,
+                'user_rating': None,
+            },
         }, status=201)
 
     return JsonResponse({'error': 'Method not allowed.'}, status=405)
 
 
 # ---------------------------------------------------------------------------
-# Social Features: Likes and Comments
+# Simple Comments
 # ---------------------------------------------------------------------------
 
 @require_POST
-def toggle_like(request, post_id):
-    """
-    Like or unlike a post. Requires authentication.
-    Enforces DB uniqueness constraint and toggles state safely.
-    Supports both JSON (AJAX) responses and form-POST redirects.
-    """
-    is_json = (
-        request.path.startswith('/api/') or
-        request.headers.get('x-requested-with') == 'XMLHttpRequest' or
-        'application/json' in request.headers.get('Accept', '') or
-        (request.content_type and 'application/json' in request.content_type)
-    )
-
-    if not request.user.is_authenticated:
-        if is_json:
-            return JsonResponse(
-                {'error': 'You must be logged in to like posts.', 'login_required': True},
-                status=401
-            )
-        messages.error(request, 'Please log in to like posts.')
-        return redirect(f'/login/?next=/posts/{post_id}/')
-
-    post = get_object_or_404(Post, id=post_id)
-
-    existing_like = Like.objects.filter(post=post, user=request.user).first()
-    if existing_like:
-        existing_like.delete()
-        liked = False
-    else:
-        Like.objects.get_or_create(post=post, user=request.user)
-        liked = True
-
-    like_count = post.likes.count()
-
-    if is_json:
-        return JsonResponse({
-            'success': True,
-            'liked': liked,
-            'like_count': like_count,
-        })
-
-    return redirect(request.META.get('HTTP_REFERER') or reverse('post_detail', args=[post.id]))
-
-
-@require_POST
 def add_comment(request, post_id):
-    """
-    Add a comment to a post. Requires authentication.
-    Assigns author = request.user and post = post server-side.
-    """
-    is_json = (
-        request.path.startswith('/api/') or
-        request.headers.get('x-requested-with') == 'XMLHttpRequest' or
-        'application/json' in request.headers.get('Accept', '') or
-        (request.content_type and 'application/json' in request.content_type)
-    )
-
+    is_json = _wants_json(request)
     if not request.user.is_authenticated:
         if is_json:
             return JsonResponse(
                 {'error': 'You must be logged in to comment.', 'login_required': True},
-                status=401
+                status=401,
             )
         messages.error(request, 'Please log in to comment.')
         return redirect(f'/login/?next=/posts/{post_id}/')
@@ -428,11 +362,10 @@ def add_comment(request, post_id):
 
     if request.content_type and 'application/json' in request.content_type:
         try:
-            body = json.loads(request.body.decode('utf-8'))
-            content = body.get('content', '').strip()
+            payload = json.loads(request.body.decode('utf-8'))
         except (json.JSONDecodeError, UnicodeDecodeError):
             return JsonResponse({'error': 'Invalid JSON data.'}, status=400)
-        form = CommentForm({'content': content})
+        form = CommentForm({'content': payload.get('content', '')})
     else:
         form = CommentForm(request.POST)
 
@@ -446,7 +379,6 @@ def add_comment(request, post_id):
         if is_json:
             return JsonResponse({
                 'success': True,
-                'message': 'Comment posted successfully.',
                 'comment': {
                     'id': comment.id,
                     'author': comment.author.username,
@@ -457,67 +389,33 @@ def add_comment(request, post_id):
                 'comment_count': post.comments.count(),
             }, status=201)
 
-        return redirect('post_detail', post_id=post.id)
+        return redirect(f"{reverse('post_detail', args=[post.id])}#comment-{comment.id}")
 
     if is_json:
-        errors = [err for errlist in form.errors.values() for err in errlist]
+        errors = [err for errs in form.errors.values() for err in errs]
         return JsonResponse({'error': ' '.join(errors)}, status=400)
 
-    for field, errors in form.errors.items():
-        for error in errors:
-            messages.error(request, error)
-    return redirect('post_detail', post_id=post.id)
+    for errs in form.errors.values():
+        for err in errs:
+            messages.error(request, err)
+    return redirect(f"{reverse('post_detail', args=[post.id])}#comments")
 
 
 @login_required
 @require_http_methods(["GET", "POST", "HEAD"])
 def edit_comment(request, post_id, comment_id):
-    """
-    Edit an existing comment. Only the comment's author can edit.
-    Returns 404 if post or comment doesn't exist, or if current user is not author.
-    """
     post = get_object_or_404(Post, id=post_id)
     comment = get_object_or_404(Comment, id=comment_id, post=post, author=request.user)
 
-    is_json = (
-        request.path.startswith('/api/') or
-        request.headers.get('x-requested-with') == 'XMLHttpRequest' or
-        'application/json' in request.headers.get('Accept', '') or
-        (request.content_type and 'application/json' in request.content_type)
-    )
-
     if request.method == 'POST':
-        if request.content_type and 'application/json' in request.content_type:
-            try:
-                body = json.loads(request.body.decode('utf-8'))
-                content = body.get('content', '').strip()
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                return JsonResponse({'error': 'Invalid JSON data.'}, status=400)
-            form = CommentForm({'content': content}, instance=comment)
-        else:
-            form = CommentForm(request.POST, instance=comment)
-
+        form = CommentForm(request.POST, instance=comment)
         if form.is_valid():
-            updated_comment = form.save(commit=False)
-            updated_comment.author = request.user
-            updated_comment.post = post
-            updated_comment.save()
+            updated = form.save(commit=False)
+            updated.author = request.user
+            updated.post = post
+            updated.save()
             messages.success(request, 'Your comment has been updated.')
-
-            if is_json:
-                return JsonResponse({
-                    'success': True,
-                    'message': 'Comment updated successfully.',
-                    'comment': {
-                        'id': updated_comment.id,
-                        'content': updated_comment.content,
-                    }
-                })
-            return redirect('post_detail', post_id=post.id)
-
-        if is_json:
-            errors = [err for errlist in form.errors.values() for err in errlist]
-            return JsonResponse({'error': ' '.join(errors)}, status=400)
+            return redirect(f"{reverse('post_detail', args=[post.id])}#comment-{updated.id}")
     else:
         form = CommentForm(instance=comment)
 
@@ -530,40 +428,140 @@ def edit_comment(request, post_id, comment_id):
 
 @require_POST
 def delete_comment(request, post_id, comment_id):
-    """
-    Delete a comment.
-    Authorized for:
-    1) Comment author (own comment)
-    2) Post owner (moderating comments on their own post)
-    Returns 404 for unauthorized users to prevent existence leak.
-    """
-    is_json = (
-        request.path.startswith('/api/') or
-        request.headers.get('x-requested-with') == 'XMLHttpRequest' or
-        'application/json' in request.headers.get('Accept', '') or
-        (request.content_type and 'application/json' in request.content_type)
-    )
-
+    is_json = _wants_json(request)
     if not request.user.is_authenticated:
         if is_json:
             return JsonResponse(
                 {'error': 'You must be logged in to delete comments.', 'login_required': True},
-                status=401
+                status=401,
             )
-        messages.error(request, 'Please log in.')
         return redirect(f'/login/?next=/posts/{post_id}/')
 
     post = get_object_or_404(Post, id=post_id)
     comment = get_object_or_404(Comment, id=comment_id, post=post)
-
     if comment.author != request.user and post.author != request.user:
-        raise Http404("Comment not found or permission denied.")
+        raise Http404("Comment not found.")
 
     comment.delete()
     messages.success(request, 'Comment has been deleted.')
 
     if is_json:
         return JsonResponse({'success': True, 'comment_count': post.comments.count()})
+    return redirect(f"{reverse('post_detail', args=[post.id])}#comments")
 
-    return redirect('post_detail', post_id=post.id)
 
+# ---------------------------------------------------------------------------
+# Structured Feedback (Q&A)
+# ---------------------------------------------------------------------------
+
+@require_POST
+def add_structured_feedback(request, post_id):
+    if not request.user.is_authenticated:
+        messages.error(request, 'Please log in to submit structured feedback.')
+        return redirect(f'/login/?next=/posts/{post_id}/')
+
+    post = get_object_or_404(Post.objects.select_related('author'), id=post_id)
+    questions = list(post.questions.all())
+    if not questions:
+        messages.error(request, 'This post does not have feedback questions.')
+        return redirect('post_detail', post_id=post.id)
+
+    form = StructuredFeedbackForm(request.POST, questions=questions)
+    if form.is_valid():
+        with transaction.atomic():
+            fb = StructuredFeedback.objects.create(post=post, author=request.user)
+            QuestionAnswer.objects.bulk_create([
+                QuestionAnswer(
+                    feedback=fb,
+                    question=q,
+                    body=form.cleaned_data[f'q_{q.id}'],
+                )
+                for q in questions
+            ])
+        messages.success(request, 'Structured feedback submitted.')
+        return redirect(f"{reverse('post_detail', args=[post.id])}#feedback-{fb.id}")
+
+    return render(
+        request,
+        'project.html',
+        _post_detail_context(request, post, feedback_form=form),
+        status=400,
+    )
+
+
+@require_POST
+def delete_structured_feedback(request, post_id, feedback_id):
+    if not request.user.is_authenticated:
+        return redirect(f'/login/?next=/posts/{post_id}/')
+
+    post = get_object_or_404(Post, id=post_id)
+    fb = get_object_or_404(StructuredFeedback, id=feedback_id, post=post)
+    if fb.author != request.user and post.author != request.user:
+        raise Http404("Feedback not found.")
+
+    fb.delete()
+    messages.success(request, 'Structured feedback deleted.')
+    return redirect(f"{reverse('post_detail', args=[post.id])}#structured-feedback")
+
+
+# ---------------------------------------------------------------------------
+# Polymorphic 5-Star Ratings
+# ---------------------------------------------------------------------------
+
+@require_POST
+def rate_object(request, target_type, object_id):
+    is_json = _wants_json(request)
+    model_cls = RATEABLE_MODELS.get(target_type)
+    if model_cls is None:
+        raise Http404("Invalid rating target.")
+
+    if not request.user.is_authenticated:
+        if is_json:
+            return JsonResponse(
+                {'error': 'You must be logged in to rate.', 'login_required': True},
+                status=401,
+            )
+        next_url = request.META.get('HTTP_REFERER') or '/'
+        return redirect(f'/login/?next={next_url}')
+
+    obj = get_object_or_404(model_cls, id=object_id)
+
+    raw_score = None
+    if request.content_type and 'application/json' in request.content_type:
+        try:
+            payload = json.loads(request.body.decode('utf-8'))
+            raw_score = payload.get('score')
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return JsonResponse({'error': 'Invalid JSON data.'}, status=400)
+    else:
+        raw_score = request.POST.get('score')
+
+    try:
+        score = int(raw_score)
+    except (TypeError, ValueError):
+        score = 0
+
+    if not 1 <= score <= 5:
+        if is_json:
+            return JsonResponse({'error': 'Rating must be an integer from 1 to 5.'}, status=400)
+        messages.error(request, 'Rating must be between 1 and 5.')
+        return redirect(request.META.get('HTTP_REFERER') or '/')
+
+    ct = ContentType.objects.get_for_model(model_cls)
+    Rating.objects.update_or_create(
+        user=request.user,
+        content_type=ct,
+        object_id=obj.id,
+        defaults={'score': score},
+    )
+
+    summary = get_rating_summary(model_cls, obj.id, request.user)
+    if is_json:
+        return JsonResponse({
+            'success': True,
+            'target_type': target_type,
+            'object_id': obj.id,
+            **summary,
+        })
+
+    return redirect(request.META.get('HTTP_REFERER') or '/')

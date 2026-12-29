@@ -1,8 +1,6 @@
 function getCsrfToken() {
     const tokenInput = document.querySelector('[name=csrfmiddlewaretoken]');
-    if (tokenInput && tokenInput.value) {
-        return tokenInput.value;
-    }
+    if (tokenInput && tokenInput.value) return tokenInput.value;
     const match = document.cookie.match(/csrftoken=([^;]+)/);
     return match ? decodeURIComponent(match[1]) : '';
 }
@@ -17,320 +15,134 @@ function escapeHtml(text) {
         .replace(/'/g, '&#039;');
 }
 
-const createForm = document.getElementById('create-form');
+// ---------------------------------------------------------------------------
+// Dynamic PostQuestion formset rows (create / edit)
+// ---------------------------------------------------------------------------
 
-if (createForm) {
-    createForm.addEventListener('submit', handleCreatePost);
+function initQuestionBuilder() {
+    const addBtn = document.getElementById('add-question-btn');
+    const rows = document.getElementById('question-rows');
+    const template = document.getElementById('empty-question-template');
+    const totalFormsInput = document.getElementById('id_questions-TOTAL_FORMS');
+    if (!addBtn || !rows || !template || !totalFormsInput) return;
+
+    addBtn.addEventListener('click', () => {
+        const index = parseInt(totalFormsInput.value, 10) || 0;
+        const html = template.innerHTML.replace(/__prefix__/g, String(index));
+        rows.insertAdjacentHTML('beforeend', html);
+        totalFormsInput.value = String(index + 1);
+        const input = rows.lastElementChild?.querySelector('input[type="text"]');
+        if (input) input.focus();
+    });
+
+    rows.addEventListener('click', (e) => {
+        const removeBtn = e.target.closest('.remove-question-btn');
+        if (removeBtn) {
+            removeBtn.closest('.question-row')?.remove();
+        }
+    });
 }
 
-function checkServerPort() {
-    const errorDiv = document.getElementById('form-error');
-    if (window.location.port && window.location.port !== '8000') {
-        if (errorDiv) {
-            errorDiv.innerHTML = `⚠️ <strong>Note:</strong> You are currently viewing this page through Live Server on <strong>port ${window.location.port}</strong>.<br><br>The Django backend is running on <strong>port 8000</strong>. Please open <a href="http://127.0.0.1:8000/create/" style="color: #0d47a1; text-decoration: underline; font-weight: bold;">http://127.0.0.1:8000/create/</a> to publish posts to the database.`;
-            errorDiv.style.display = 'block';
-        }
-    }
-}
+// ---------------------------------------------------------------------------
+// Opt-in sandboxed iframe loader for unknown external hosts
+// ---------------------------------------------------------------------------
 
-async function handleCreatePost(e) {
-    e.preventDefault();
+function handleLoadEmbed(btn) {
+    const url = btn.dataset.embedUrl;
+    const slot = document.getElementById('opt-in-embed-slot');
+    if (!url || !slot) return;
 
-    const titleInput = document.getElementById('post-title');
-    const contentInput = document.getElementById('post-content');
-    const errorDiv = document.getElementById('form-error');
-    const submitBtn = createForm.querySelector('button[type="submit"]');
-
-    if (window.location.port && window.location.port !== '8000') {
-        if (errorDiv) {
-            errorDiv.innerHTML = `⚠️ <strong>Note:</strong> You are on port ${window.location.port} (Live Server). Please open <a href="http://127.0.0.1:8000/create/" style="color:#0d47a1;text-decoration:underline;font-weight:bold;">http://127.0.0.1:8000/create/</a> to publish.`;
-            errorDiv.style.display = 'block';
-        }
+    if (!slot.hidden) {
+        slot.hidden = true;
+        slot.innerHTML = '';
+        btn.textContent = 'Try live embed';
         return;
     }
 
-    const title = titleInput ? titleInput.value.trim() : '';
-    const content = contentInput ? contentInput.value.trim() : '';
+    const iframe = document.createElement('iframe');
+    iframe.src = url;
+    iframe.title = 'External project preview';
+    iframe.loading = 'lazy';
+    iframe.referrerPolicy = 'no-referrer';
+    // Omit allow-same-origin so untrusted pages cannot escape the sandbox
+    iframe.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
+    slot.innerHTML = '';
+    slot.appendChild(iframe);
+    slot.hidden = false;
+    btn.textContent = 'Hide embed';
+}
 
-    if (!title || !content) {
-        if (errorDiv) {
-            errorDiv.textContent = 'Please fill in both title and content.';
-            errorDiv.style.display = 'block';
-        }
-        return;
-    }
+// ---------------------------------------------------------------------------
+// Polymorphic 5-star ratings
+// ---------------------------------------------------------------------------
 
-    if (errorDiv) {
-        errorDiv.textContent = '';
-        errorDiv.style.display = 'none';
+function renderWidgetState(widget, avgRating, ratingCount, userRating) {
+    widget.querySelectorAll('.star-btn').forEach((btn) => {
+        const val = parseInt(btn.value, 10);
+        const active = userRating && val <= userRating;
+        btn.classList.toggle('is-selected', Boolean(active));
+        btn.innerHTML = active ? '&#9733;' : '&#9734;';
+    });
+    const summary = widget.querySelector('.rating-summary');
+    if (summary) {
+        summary.textContent = ratingCount > 0
+            ? `${Number(avgRating).toFixed(1)}/5 (${ratingCount})`
+            : 'unrated (0)';
     }
+}
 
-    if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = 'Publishing...';
-    }
+async function handleRatingSubmit(form, submitter) {
+    const widget = form.closest('.rating-widget');
+    const score = submitter ? parseInt(submitter.value, 10) : 0;
+    if (!widget || score < 1 || score > 5) return;
+
+    const buttons = widget.querySelectorAll('.star-btn');
+    buttons.forEach((b) => { b.disabled = true; });
 
     try {
-        const csrfToken = getCsrfToken();
-        const response = await fetch('/api/posts/', {
+        const response = await fetch(widget.dataset.rateUrl, {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
-                'X-CSRFToken': csrfToken
-            },
-            body: JSON.stringify({ title, content })
-        });
-
-        const data = await response.json().catch(() => ({}));
-
-        // 401 means the user is not logged in — redirect to login page
-        if (response.status === 401) {
-            window.location.href = '/login/?next=/create/';
-            return;
-        }
-
-        if (!response.ok) {
-            throw new Error(data.error || `Server returned error (${response.status} ${response.statusText}).`);
-        }
-
-        createForm.reset();
-        localStorage.removeItem('posts');
-
-        window.location.href = '/#explore';
-    } catch (err) {
-        if (errorDiv) {
-            errorDiv.textContent = err.message || 'Network error. Could not connect to the server.';
-            errorDiv.style.display = 'block';
-        }
-    } finally {
-        if (submitBtn) {
-            submitBtn.disabled = false;
-            submitBtn.textContent = 'Publish';
-        }
-    }
-}
-
-async function loadPosts() {
-    const exploreSection = document.getElementById('explore');
-    if (!exploreSection) return;
-
-    try {
-        const response = await fetch('/api/posts/');
-        if (!response.ok) {
-            console.error('Failed to load posts from server.');
-            return;
-        }
-
-        const data = await response.json();
-        const posts = data.posts || [];
-
-        let storedPostsContainer = document.getElementById('stored-posts-container');
-
-        if (!storedPostsContainer && posts.length > 0) {
-            storedPostsContainer = document.createElement('div');
-            storedPostsContainer.id = 'stored-posts-container';
-            const heading = exploreSection.querySelector('h2');
-            if (heading) {
-                heading.insertAdjacentElement('afterend', storedPostsContainer);
-            } else {
-                exploreSection.prepend(storedPostsContainer);
-            }
-        }
-
-        if (storedPostsContainer && posts.length > 0) {
-            storedPostsContainer.innerHTML = '';
-            const csrfToken = getCsrfToken();
-
-            posts.forEach(post => {
-                const article = document.createElement('article');
-                article.className = 'explore-post-card';
-                article.dataset.postId = post.id;
-
-                const detailUrl = post.detail_url || `/posts/${post.id}/`;
-
-                // Post Title Link
-                const title = document.createElement('h3');
-                const titleLink = document.createElement('a');
-                titleLink.href = detailUrl;
-                titleLink.className = 'post-title-link';
-                titleLink.textContent = post.title;
-                title.appendChild(titleLink);
-
-                // Content Preview
-                const content = document.createElement('p');
-                content.className = 'post-content-preview';
-                // Preview ~40 words
-                const words = post.content ? post.content.split(/\s+/) : [];
-                content.textContent = words.length > 40 ? words.slice(0, 40).join(' ') + '…' : post.content;
-
-                // Build author link if profile URL is available
-                const meta = document.createElement('p');
-                meta.className = 'post-meta';
-
-                const date = new Date(post.created_at);
-                const formattedDate = !isNaN(date.getTime())
-                    ? date.toLocaleDateString() + ' ' + date.toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit'
-                    })
-                    : '';
-
-                if (post.author && post.author_profile_url) {
-                    const authorLink = document.createElement('a');
-                    authorLink.href = post.author_profile_url;
-                    authorLink.textContent = post.author;
-                    meta.append('by ');
-                    meta.appendChild(authorLink);
-                    if (formattedDate) {
-                        meta.append(' · ' + formattedDate);
-                    }
-                } else {
-                    const authorName = post.author || 'Unknown author';
-                    meta.append(`by ${authorName}`);
-                    if (formattedDate) {
-                        meta.append(' · ' + formattedDate);
-                    }
-                }
-
-                // Social Actions Bar
-                const actions = document.createElement('div');
-                actions.className = 'post-card-actions';
-
-                // Like Form/Button
-                const likeForm = document.createElement('form');
-                likeForm.method = 'post';
-                likeForm.action = `/posts/${post.id}/like/`;
-                likeForm.className = 'like-form inline-form';
-                likeForm.dataset.postId = post.id;
-
-                const likeBtn = document.createElement('button');
-                likeBtn.type = 'submit';
-                likeBtn.className = 'like-btn' + (post.has_liked ? ' liked' : '');
-                likeBtn.setAttribute('aria-label', 'Like post');
-                likeBtn.innerHTML = `
-                    <span class="like-icon">${post.has_liked ? '♥' : '♡'}</span>
-                    <span class="like-text">${post.has_liked ? 'Liked' : 'Like'}</span>
-                    <span class="like-count">(${post.likes_count || 0})</span>
-                `;
-                likeForm.appendChild(likeBtn);
-
-                // Comment Count Link
-                const commentLink = document.createElement('a');
-                commentLink.href = `${detailUrl}#comments`;
-                commentLink.className = 'action-item comment-action-link';
-                const commentsCount = post.comments_count || 0;
-                commentLink.innerHTML = `
-                    <span class="comment-icon">💬</span>
-                    <span class="comment-count-text">${commentsCount} comment${commentsCount === 1 ? '' : 's'}</span>
-                `;
-
-                // Share Button
-                const shareBtn = document.createElement('button');
-                shareBtn.type = 'button';
-                shareBtn.className = 'share-btn';
-                shareBtn.dataset.shareTitle = post.title;
-                shareBtn.dataset.shareUrl = `${window.location.origin}${detailUrl}`;
-                shareBtn.innerHTML = `<span class="share-icon">↗</span><span class="share-text">Share</span>`;
-
-                const shareToast = document.createElement('span');
-                shareToast.className = 'share-toast';
-                shareToast.style.display = 'none';
-                shareToast.textContent = 'Link copied!';
-
-                actions.appendChild(likeForm);
-                actions.appendChild(commentLink);
-                actions.appendChild(shareBtn);
-                actions.appendChild(shareToast);
-
-                article.appendChild(title);
-                article.appendChild(content);
-                article.appendChild(meta);
-                article.appendChild(actions);
-
-                storedPostsContainer.appendChild(article);
-            });
-        }
-    } catch (err) {
-        console.error('Network error loading posts:', err);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Social Features Handlers: Likes, Sharing, and Comments
-// ---------------------------------------------------------------------------
-
-async function handleLikeToggle(form) {
-    const btn = form.querySelector('.like-btn');
-    if (!btn || btn.disabled) return;
-
-    const postId = form.dataset.postId || form.action.match(/\/posts\/(\d+)\/like\/?/)?.[1];
-    if (!postId) return;
-
-    const csrfToken = getCsrfToken();
-    btn.disabled = true;
-
-    try {
-        const response = await fetch(`/posts/${postId}/like/`, {
-            method: 'POST',
-            headers: {
-                'X-CSRFToken': csrfToken,
+                'X-CSRFToken': getCsrfToken(),
                 'X-Requested-With': 'XMLHttpRequest',
-                'Accept': 'application/json'
-            }
+                'Accept': 'application/json',
+            },
+            body: JSON.stringify({ score }),
         });
 
         if (response.status === 401) {
-            window.location.href = `/login/?next=/posts/${postId}/`;
+            window.location.href = `/login/?next=${encodeURIComponent(window.location.pathname)}`;
             return;
         }
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success) return;
 
-        if (!response.ok) {
-            throw new Error('Failed to toggle like.');
-        }
-
-        const data = await response.json();
-        if (data.success) {
-            // Update all like buttons for this post on the page (in case there are multiple)
-            const postLikeForms = document.querySelectorAll(`.like-form[data-post-id="${postId}"]`);
-            postLikeForms.forEach(f => {
-                const b = f.querySelector('.like-btn');
-                if (!b) return;
-                if (data.liked) {
-                    b.classList.add('liked');
-                } else {
-                    b.classList.remove('liked');
-                }
-                const icon = b.querySelector('.like-icon');
-                const text = b.querySelector('.like-text');
-                const count = b.querySelector('.like-count');
-
-                if (icon) icon.textContent = data.liked ? '♥' : '♡';
-                if (text) text.textContent = data.liked ? 'Liked' : 'Like';
-                if (count) count.textContent = `(${data.like_count})`;
-            });
-        }
+        document
+            .querySelectorAll(`.rating-widget[data-target-type="${data.target_type}"][data-object-id="${data.object_id}"]`)
+            .forEach((w) => renderWidgetState(w, data.avg_rating, data.rating_count, data.user_rating));
     } catch (err) {
-        console.error('Error toggling like:', err);
+        console.error('Rating request failed:', err);
     } finally {
-        btn.disabled = false;
+        buttons.forEach((b) => { b.disabled = false; });
     }
 }
+
+// ---------------------------------------------------------------------------
+// Sharing
+// ---------------------------------------------------------------------------
 
 async function handleShare(btn) {
     const url = btn.dataset.shareUrl || window.location.href;
     const title = btn.dataset.shareTitle || document.title;
-    const container = btn.parentElement;
-    const toast = container ? container.querySelector('.share-toast') : null;
+    const toast = btn.parentElement?.querySelector('.share-toast');
 
     if (navigator.share) {
         try {
-            await navigator.share({ title: title, url: url });
+            await navigator.share({ title, url });
             return;
         } catch (err) {
-            if (err.name === 'AbortError') {
-                return; // User canceled
-            }
-            // Fall through to clipboard fallback
+            if (err.name === 'AbortError') return;
         }
     }
 
@@ -345,142 +157,21 @@ async function handleShare(btn) {
             document.execCommand('copy');
             document.body.removeChild(tempInput);
         }
-
         if (toast) {
-            toast.textContent = 'Link copied!';
             toast.style.display = 'inline-block';
-            setTimeout(() => {
-                toast.style.display = 'none';
-            }, 2500);
-        } else {
-            const originalText = btn.innerHTML;
-            btn.innerHTML = `<span class="share-icon">✓</span><span class="share-text">Copied!</span>`;
-            setTimeout(() => {
-                btn.innerHTML = originalText;
-            }, 2500);
+            setTimeout(() => { toast.style.display = 'none'; }, 2000);
         }
-    } catch (err) {
-        console.error('Failed to copy share link:', err);
-        prompt('Copy this permanent post URL:', url);
+    } catch {
+        prompt('Copy post URL:', url);
     }
 }
 
-async function handleCommentSubmit(form) {
-    const textarea = form.querySelector('#comment-content');
-    const submitBtn = form.querySelector('button[type="submit"]');
-    const content = textarea ? textarea.value.trim() : '';
-
-    if (!content) {
-        alert('Please write a comment before posting.');
-        return;
-    }
-
-    if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.textContent = 'Posting...';
-    }
-
-    try {
-        const csrfToken = getCsrfToken();
-        const action = form.action;
-        const response = await fetch(action, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': csrfToken,
-                'X-Requested-With': 'XMLHttpRequest',
-                'Accept': 'application/json'
-            },
-            body: JSON.stringify({ content })
-        });
-
-        if (response.status === 401) {
-            window.location.href = `/login/?next=${window.location.pathname}`;
-            return;
-        }
-
-        const data = await response.json().catch(() => ({}));
-
-        if (!response.ok) {
-            alert(data.error || 'Could not post comment.');
-            return;
-        }
-
-        form.reset();
-
-        // Update comment counter elements
-        const totalCountEl = document.getElementById('total-comment-count');
-        if (totalCountEl && typeof data.comment_count !== 'undefined') {
-            totalCountEl.textContent = data.comment_count;
-        }
-        const badgeCountEl = document.querySelector('.comment-count-badge .comment-count-text');
-        if (badgeCountEl && typeof data.comment_count !== 'undefined') {
-            badgeCountEl.textContent = `${data.comment_count} comment${data.comment_count === 1 ? '' : 's'}`;
-        }
-
-        // Remove empty state if present
-        const noCommentsMsg = document.getElementById('no-comments-msg');
-        if (noCommentsMsg) {
-            noCommentsMsg.remove();
-        }
-
-        // Add new comment to list
-        const commentList = document.getElementById('comment-list');
-        if (commentList && data.comment) {
-            const comment = data.comment;
-            const article = document.createElement('article');
-            article.className = 'comment-card';
-            article.id = `comment-${comment.id}`;
-
-            const basePath = window.location.pathname.endsWith('/') ? window.location.pathname : window.location.pathname + '/';
-
-            article.innerHTML = `
-                <div class="comment-header">
-                    <div class="comment-author-info">
-                        <strong><a href="${escapeHtml(comment.author_profile_url)}">${escapeHtml(comment.author)}</a></strong>
-                        <span class="comment-date">&middot; ${escapeHtml(comment.created_at)}</span>
-                    </div>
-                    <div class="comment-actions">
-                        <a href="${basePath}comments/${comment.id}/edit/" class="action-btn-link">Edit</a>
-                        <form method="post" action="${basePath}comments/${comment.id}/delete/" class="inline-form"
-                            onsubmit="return confirm('Delete this comment?');">
-                            <input type="hidden" name="csrfmiddlewaretoken" value="${csrfToken}">
-                            <button type="submit" class="danger-btn">Delete</button>
-                        </form>
-                    </div>
-                </div>
-                <div class="comment-body">
-                    <p>${escapeHtml(comment.content).replace(/\\n/g, '<br>')}</p>
-                </div>
-            `;
-            commentList.appendChild(article);
-        }
-    } catch (err) {
-        console.error('Error posting comment via fetch:', err);
-        // Fall back to native form submission
-        form.submit();
-    } finally {
-        if (submitBtn) {
-            submitBtn.disabled = false;
-            submitBtn.textContent = 'Post Comment';
-        }
-    }
-}
-
-// Global delegated event listeners for dynamic and static elements
+// Delegated events
 document.addEventListener('submit', (e) => {
-    const likeForm = e.target.closest('.like-form');
-    if (likeForm) {
+    const ratingForm = e.target.closest('.rating-form');
+    if (ratingForm) {
         e.preventDefault();
-        handleLikeToggle(likeForm);
-        return;
-    }
-
-    const commentForm = e.target.closest('#comment-form');
-    if (commentForm) {
-        e.preventDefault();
-        handleCommentSubmit(commentForm);
-        return;
+        handleRatingSubmit(ratingForm, e.submitter);
     }
 });
 
@@ -489,10 +180,13 @@ document.addEventListener('click', (e) => {
     if (shareBtn) {
         e.preventDefault();
         handleShare(shareBtn);
+        return;
+    }
+    const embedBtn = e.target.closest('.load-embed-btn');
+    if (embedBtn) {
+        e.preventDefault();
+        handleLoadEmbed(embedBtn);
     }
 });
 
-document.addEventListener('DOMContentLoaded', () => {
-    checkServerPort();
-    loadPosts();
-});
+document.addEventListener('DOMContentLoaded', initQuestionBuilder);

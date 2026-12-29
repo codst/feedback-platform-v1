@@ -403,38 +403,252 @@ footer {
     border-top: 1px solid #eee;
 }
 
-/* Like Button */
-.like-btn {
+/* Sharp late-2000s utilitarian controls & new components */
+.label-note {
+    font-weight: normal;
+    font-size: 13px;
+    color: #555;
+}
+
+.util-btn {
+    background: #fff;
+    color: #111;
+    border: 1px solid #111;
+    border-radius: 0;
+    padding: 5px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.util-btn:hover {
+    background: #111;
+    color: #fff;
+}
+
+/* Dynamic Question Builder */
+.question-builder {
+    border: 1px solid #111;
+    border-radius: 0;
+    padding: 16px;
+    margin: 0 0 24px 0;
+    background: #fafafa;
+}
+
+.question-builder legend {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13px;
+    font-weight: bold;
+    padding: 0 6px;
+}
+
+.question-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.question-row input[type="text"] {
+    flex: 1;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid #111;
+    border-radius: 0;
+    font-family: inherit;
+    font-size: 14px;
+}
+
+.remove-question-btn {
+    background: #fff;
+    color: #b71c1c;
+    border: 1px solid #b71c1c;
+    border-radius: 0;
+    padding: 6px 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.delete-flag {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+/* Project Link Preview & Sandboxed Embed */
+.project-preview {
+    border: 1px solid #111;
+    border-radius: 0;
+    margin: 24px 0;
+    background: #fafafa;
+}
+
+.project-preview-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-bottom: 1px solid #111;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+}
+
+.preview-host {
+    font-weight: bold;
+}
+
+.preview-external-link {
+    text-decoration: underline;
+    word-break: break-all;
+    flex: 1;
+}
+
+.embed-frame-wrap iframe {
+    display: block;
+    width: 100%;
+    height: 420px;
+    border: 0;
+    background: #fff;
+}
+
+.preview-note {
+    margin: 0;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: #444;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 5-Star Rating Widget */
+.rating-widget {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    background: #f9f9f9;
-    border: 1px solid #ddd;
-    border-radius: 4px;
-    padding: 7px 14px;
-    font-size: 14px;
-    font-family: inherit;
-    color: #333;
-    cursor: pointer;
-    text-decoration: none;
-    transition: all 0.15s ease;
+    gap: 8px;
+    border: 1px solid #111;
+    background: #fff;
+    padding: 3px 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
 }
 
-.like-btn:hover {
-    background: #f0f0f0;
-    border-color: #bbb;
+.star-group {
+    display: inline-flex;
+    gap: 1px;
 }
 
-.like-btn.liked {
-    background: #ffebee;
-    border-color: #ef9a9a;
-    color: #c62828;
-    font-weight: 600;
-}
-
-.like-icon {
-    font-size: 15px;
+.star-btn {
+    background: none;
+    border: none;
+    padding: 0 2px;
+    font-size: 16px;
     line-height: 1;
+    color: #777;
+    cursor: pointer;
+}
+
+.star-btn.is-selected,
+.star-btn:hover {
+    color: #111;
+}
+
+.star-btn:disabled {
+    opacity: 0.4;
+    cursor: wait;
+}
+
+.star-login-link {
+    letter-spacing: 1px;
+    font-size: 14px;
+    color: #555;
+}
+
+.rating-summary {
+    color: #111;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Structured Feedback (Q&A) */
+.feedback-section {
+    margin-top: 48px;
+    border-top: 2px solid #111;
+    padding-top: 32px;
+}
+
+.section-note {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    color: #444;
+    margin: -12px 0 18px 0;
+}
+
+.structured-form {
+    border: 1px solid #111;
+    padding: 20px;
+    margin-bottom: 28px;
+    background: #fafafa;
+}
+
+.structured-form textarea {
+    min-height: 64px;
+    border: 1px solid #111;
+    border-radius: 0;
+}
+
+.feedback-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.feedback-card {
+    border: 1px solid #111;
+    border-radius: 0;
+    padding: 16px;
+    background: #fff;
+}
+
+.qa-list {
+    margin: 12px 0 0 0;
+}
+
+.qa-list dt {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    font-weight: bold;
+    color: #111;
+    margin-top: 10px;
+}
+
+.qa-list dd {
+    margin: 4px 0 0 0;
+    padding-left: 12px;
+    border-left: 2px solid #111;
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.item-footer {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #ddd;
+}
+
+.form-group input[type="url"] {
+    width: 100%;
+    min-height: 44px;
+    padding: 12px;
+    font-size: 16px;
+    border: 1px solid #ddd;
+    border-radius: 0;
+    font-family: inherit;
+}
+
+.form-group input[type="url"]:focus {
+    outline: none;
+    border-color: #111;
+    background: #fafafa;
 }
 
 /* Comment Links & Badges */
@@ -460,20 +674,18 @@ footer {
     align-items: center;
     gap: 6px;
     background: #fff;
-    border: 1px solid #ddd;
-    border-radius: 4px;
-    padding: 7px 14px;
-    font-size: 14px;
-    font-family: inherit;
-    color: #444;
+    border: 1px solid #111;
+    border-radius: 0;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #111;
     cursor: pointer;
-    transition: all 0.15s ease;
 }
 
 .share-btn:hover {
-    background: #f5f5f5;
-    border-color: #bbb;
-    color: #111;
+    background: #111;
+    color: #fff;
 }
 
 .share-toast {
@@ -569,9 +781,9 @@ footer {
 
 .comment-card {
     background: #fff;
-    border: 1px solid #e0e0e0;
-    border-radius: 6px;
-    padding: 18px 20px;
+    border: 1px solid #111;
+    border-radius: 0;
+    padding: 16px;
 }
 
 .comment-header {

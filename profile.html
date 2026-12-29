@@ -45,8 +45,11 @@
             {% for post in user_posts %}
             <article>
                 <h3><a href="{% url 'post_detail' post.id %}" class="post-title-link">{{ post.title }}</a></h3>
-                <p>{{ post.content|truncatewords:40 }}</p>
-                <p class="post-meta">Posted on {{ post.created_at|date:"N j, Y" }}</p>
+                <p>{{ post.body|truncatewords:40 }}</p>
+                <p class="post-meta">
+                    Posted on {{ post.created_at|date:"Y-m-d" }}
+                    &middot; {% if post.rating_count %}{{ post.avg_rating|floatformat:1 }}/5 ({{ post.rating_count }}){% else %}unrated{% endif %}
+                </p>
             </article>
             {% endfor %}
             {% else %}
