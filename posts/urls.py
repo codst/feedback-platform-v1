@@ -33,6 +33,9 @@ urlpatterns = [
     # Polymorphic 5-star ratings (post | comment | feedback)
     path('rate/<str:target_type>/<int:object_id>/', views.rate_object, name='rate_object'),
 
+    # Creator "helpful" signal (comment | feedback, post author only)
+    path('posts/<int:post_id>/helpful/<str:target_type>/<int:object_id>/', views.toggle_helpful, name='toggle_helpful'),
+
     # JSON API
     path('api/posts/', views.api_posts, name='api_posts'),
     path('api/rate/<str:target_type>/<int:object_id>/', views.rate_object, name='api_rate_object'),

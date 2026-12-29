@@ -13,7 +13,15 @@ from django.views.decorators.http import require_POST, require_http_methods
 
 from .forms import CommentForm, PostForm, PostQuestionFormSet, StructuredFeedbackForm
 from .models import Comment, Post, PostQuestion, QuestionAnswer, Rating, StructuredFeedback
-from .utils import RATEABLE_MODELS, attach_ratings, build_project_preview, get_rating_summary
+from .utils import (
+    HELPFUL_MODELS,
+    RATEABLE_MODELS,
+    VALID_SORT_MODES,
+    attach_ratings,
+    build_project_preview,
+    get_rating_summary,
+    rank_responses,
+)
 
 User = get_user_model()
 
@@ -40,6 +48,17 @@ def _post_detail_context(request, post, comment_form=None, feedback_form=None):
     attach_ratings(comments, Comment, 'comment', request.user)
     attach_ratings(feedbacks, StructuredFeedback, 'feedback', request.user)
 
+    sort_mode = request.GET.get('sort', 'genuine').lower()
+    if sort_mode not in VALID_SORT_MODES:
+        sort_mode = 'genuine'
+
+    ranked_responses = rank_responses(
+        comments,
+        feedbacks,
+        question_count=len(questions),
+        sort_mode=sort_mode,
+    )
+
     if comment_form is None:
         comment_form = CommentForm()
     if feedback_form is None and questions:
@@ -53,6 +72,9 @@ def _post_detail_context(request, post, comment_form=None, feedback_form=None):
         'comment_count': len(comments),
         'structured_feedbacks': feedbacks,
         'feedback_count': len(feedbacks),
+        'ranked_responses': ranked_responses,
+        'response_count': len(ranked_responses),
+        'sort_mode': sort_mode,
         'comment_form': comment_form,
         'feedback_form': feedback_form,
         'share_url': request.build_absolute_uri(reverse('post_detail', args=[post.id])),
@@ -565,3 +587,25 @@ def rate_object(request, target_type, object_id):
         })
 
     return redirect(request.META.get('HTTP_REFERER') or '/')
+
+
+# ---------------------------------------------------------------------------
+# Creator Helpful Signal (post owner only)
+# ---------------------------------------------------------------------------
+
+@require_POST
+def toggle_helpful(request, post_id, target_type, object_id):
+    if not request.user.is_authenticated:
+        return redirect(f'/login/?next=/posts/{post_id}/')
+
+    model_cls = HELPFUL_MODELS.get(target_type)
+    if model_cls is None:
+        raise Http404("Invalid target type.")
+
+    post = get_object_or_404(Post, id=post_id, author=request.user)
+    obj = get_object_or_404(model_cls, id=object_id, post=post)
+    obj.creator_helpful = not obj.creator_helpful
+    obj.save(update_fields=['creator_helpful'])
+
+    anchor = f"{'feedback' if target_type == 'feedback' else 'comment'}-{obj.id}"
+    return redirect(f"{reverse('post_detail', args=[post.id])}#{anchor}")

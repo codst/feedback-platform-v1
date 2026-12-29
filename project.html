@@ -105,9 +105,9 @@
 
             <div class="post-action-bar">
                 {% include "partials/star_rating.html" with target_type="post" object_id=post.id avg_rating=post.avg_rating rating_count=post.rating_count user_rating=post.user_rating %}
-                <a href="#comments" class="action-item comment-count-badge">{{ comment_count }} comment{{ comment_count|pluralize }}</a>
+                <a href="#responses" class="action-item comment-count-badge">{{ response_count }} response{{ response_count|pluralize }}</a>
                 {% if questions %}
-                <a href="#structured-feedback" class="action-item comment-count-badge">{{ feedback_count }} Q&amp;A response{{ feedback_count|pluralize }}</a>
+                <span class="action-item comment-count-badge">({{ feedback_count }} Q&amp;A / {{ comment_count }} comment{{ comment_count|pluralize }})</span>
                 {% endif %}
                 <button type="button" class="share-btn" data-share-title="{{ post.title|escape }}" data-share-url="{{ share_url }}">
                     <span class="share-icon">&#8599;</span>
@@ -119,7 +119,7 @@
 
         {% if questions %}
         <section class="feedback-section" id="structured-feedback">
-            <h2>Structured Feedback ({{ feedback_count }})</h2>
+            <h2>Submit Structured Feedback</h2>
 
             {% if user.is_authenticated %}
             <form method="post" action="{% url 'add_structured_feedback' post.id %}" class="structured-form" novalidate>
@@ -144,50 +144,17 @@
                 <p><a href="{% url 'login' %}?next={% url 'post_detail' post.id %}">Log in</a> to answer the creator's feedback questions.</p>
             </div>
             {% endif %}
-
-            <div class="feedback-list">
-                {% for fb in structured_feedbacks %}
-                <article class="feedback-card" id="feedback-{{ fb.id }}">
-                    <div class="comment-header">
-                        <div class="comment-author-info">
-                            <strong><a href="{% url 'public_profile' fb.author.username %}">{{ fb.author.username }}</a></strong>
-                            <span class="comment-date">&middot; {{ fb.created_at|date:"Y-m-d H:i" }}</span>
-                        </div>
-                        <div class="comment-actions">
-                            {% if user.is_authenticated and fb.author == user or user.is_authenticated and post.author == user %}
-                            <form method="post" action="{% url 'delete_structured_feedback' post.id fb.id %}" class="inline-form"
-                                  onsubmit="return confirm('Delete this feedback entry?');">
-                                {% csrf_token %}
-                                <button type="submit" class="danger-btn">Delete</button>
-                            </form>
-                            {% endif %}
-                        </div>
-                    </div>
-                    <dl class="qa-list">
-                        {% for ans in fb.answers.all %}
-                        <dt>Q{{ forloop.counter }}: {{ ans.question.text }}</dt>
-                        <dd>{{ ans.body|linebreaksbr }}</dd>
-                        {% endfor %}
-                    </dl>
-                    <div class="item-footer">
-                        {% include "partials/star_rating.html" with target_type="feedback" object_id=fb.id avg_rating=fb.avg_rating rating_count=fb.rating_count user_rating=fb.user_rating %}
-                    </div>
-                </article>
-                {% empty %}
-                <p class="empty-state-text">No structured feedback yet.</p>
-                {% endfor %}
-            </div>
         </section>
         {% endif %}
 
         <section class="comments-section" id="comments">
-            <h2>Comments (<span id="total-comment-count">{{ comment_count }}</span>)</h2>
+            <h2>Add a Comment</h2>
 
             {% if user.is_authenticated %}
             <form method="post" action="{% url 'add_comment' post.id %}" class="comment-form" id="comment-form">
                 {% csrf_token %}
                 <div class="form-group">
-                    <label for="comment-content">Add a comment</label>
+                    <label for="comment-content">Quick freeform comment</label>
                     {{ comment_form.content }}
                 </div>
                 <button type="submit" class="submit-btn">Post Comment</button>
@@ -197,24 +164,86 @@
                 <p><a href="{% url 'login' %}?next={% url 'post_detail' post.id %}">Log in</a> or <a href="{% url 'register' %}?next={% url 'post_detail' post.id %}">register</a> to comment.</p>
             </div>
             {% endif %}
+        </section>
 
-            <div class="comment-list" id="comment-list">
-                {% for comment in comments %}
-                <article class="comment-card" id="comment-{{ comment.id }}">
+        <section class="responses-section" id="responses">
+            <div class="responses-header">
+                <h2>Responses ({{ response_count }})</h2>
+                <nav class="sort-bar" aria-label="Sort responses">
+                    <span class="sort-label">sort:</span>
+                    <a href="?sort=genuine#responses" class="sort-link {% if sort_mode == 'genuine' %}is-active{% endif %}">Best / Genuine</a>
+                    <a href="?sort=rated#responses" class="sort-link {% if sort_mode == 'rated' %}is-active{% endif %}">Highest Rated</a>
+                    <a href="?sort=newest#responses" class="sort-link {% if sort_mode == 'newest' %}is-active{% endif %}">Newest</a>
+                </nav>
+            </div>
+
+            <div class="comment-list" id="responses-list">
+                {% for item in ranked_responses %}
+                {% if item.response_kind == 'feedback' %}
+                <article class="feedback-card response-card" id="feedback-{{ item.id }}" data-score="{{ item.genuineness_score }}">
                     <div class="comment-header">
                         <div class="comment-author-info">
-                            <strong><a href="{% url 'public_profile' comment.author.username %}">{{ comment.author.username }}</a></strong>
-                            <span class="comment-date">&middot; {{ comment.created_at|date:"Y-m-d H:i" }}</span>
-                            {% if comment.updated_at != comment.created_at %}
-                            <span class="comment-edited">(edited)</span>
+                            <span class="type-badge type-qa">[Q&amp;A]</span>
+                            <strong><a href="{% url 'public_profile' item.author.username %}">{{ item.author.username }}</a></strong>
+                            <span class="comment-date">&middot; {{ item.created_at|date:"Y-m-d H:i" }}</span>
+                            {% if item.creator_helpful %}
+                            <span class="helpful-badge">[helpful]</span>
                             {% endif %}
+                            <span class="score-tag" title="Genuine score (Bayesian avg {{ item.bayesian_rating|floatformat:2 }}, {{ item.word_count }} words)">score:{{ item.genuineness_score|floatformat:2 }}</span>
                         </div>
                         <div class="comment-actions">
-                            {% if user.is_authenticated and comment.author == user %}
-                            <a href="{% url 'edit_comment' post.id comment.id %}" class="action-btn-link">Edit</a>
+                            {% if user.is_authenticated and post.author == user %}
+                            <form method="post" action="{% url 'toggle_helpful' post.id 'feedback' item.id %}" class="inline-form">
+                                {% csrf_token %}
+                                <button type="submit" class="helpful-btn">{% if item.creator_helpful %}Unmark helpful{% else %}Mark helpful{% endif %}</button>
+                            </form>
                             {% endif %}
-                            {% if user.is_authenticated and comment.author == user or user.is_authenticated and post.author == user %}
-                            <form method="post" action="{% url 'delete_comment' post.id comment.id %}" class="inline-form"
+                            {% if user.is_authenticated and item.author == user or user.is_authenticated and post.author == user %}
+                            <form method="post" action="{% url 'delete_structured_feedback' post.id item.id %}" class="inline-form"
+                                  onsubmit="return confirm('Delete this feedback entry?');">
+                                {% csrf_token %}
+                                <button type="submit" class="danger-btn">Delete</button>
+                            </form>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <dl class="qa-list">
+                        {% for ans in item.answers.all %}
+                        <dt>Q{{ forloop.counter }}: {{ ans.question.text }}</dt>
+                        <dd>{{ ans.body|linebreaksbr }}</dd>
+                        {% endfor %}
+                    </dl>
+                    <div class="item-footer">
+                        {% include "partials/star_rating.html" with target_type="feedback" object_id=item.id avg_rating=item.avg_rating rating_count=item.rating_count user_rating=item.user_rating %}
+                    </div>
+                </article>
+                {% else %}
+                <article class="comment-card response-card" id="comment-{{ item.id }}" data-score="{{ item.genuineness_score }}">
+                    <div class="comment-header">
+                        <div class="comment-author-info">
+                            <span class="type-badge type-comment">[COMMENT]</span>
+                            <strong><a href="{% url 'public_profile' item.author.username %}">{{ item.author.username }}</a></strong>
+                            <span class="comment-date">&middot; {{ item.created_at|date:"Y-m-d H:i" }}</span>
+                            {% if item.updated_at != item.created_at %}
+                            <span class="comment-edited">(edited)</span>
+                            {% endif %}
+                            {% if item.creator_helpful %}
+                            <span class="helpful-badge">[helpful]</span>
+                            {% endif %}
+                            <span class="score-tag" title="Genuine score (Bayesian avg {{ item.bayesian_rating|floatformat:2 }}, {{ item.word_count }} words)">score:{{ item.genuineness_score|floatformat:2 }}</span>
+                        </div>
+                        <div class="comment-actions">
+                            {% if user.is_authenticated and post.author == user %}
+                            <form method="post" action="{% url 'toggle_helpful' post.id 'comment' item.id %}" class="inline-form">
+                                {% csrf_token %}
+                                <button type="submit" class="helpful-btn">{% if item.creator_helpful %}Unmark helpful{% else %}Mark helpful{% endif %}</button>
+                            </form>
+                            {% endif %}
+                            {% if user.is_authenticated and item.author == user %}
+                            <a href="{% url 'edit_comment' post.id item.id %}" class="action-btn-link">Edit</a>
+                            {% endif %}
+                            {% if user.is_authenticated and item.author == user or user.is_authenticated and post.author == user %}
+                            <form method="post" action="{% url 'delete_comment' post.id item.id %}" class="inline-form"
                                   onsubmit="return confirm('Delete this comment?');">
                                 {% csrf_token %}
                                 <button type="submit" class="danger-btn">Delete</button>
@@ -222,13 +251,14 @@
                             {% endif %}
                         </div>
                     </div>
-                    <div class="comment-body">{{ comment.content|linebreaks }}</div>
+                    <div class="comment-body">{{ item.content|linebreaks }}</div>
                     <div class="item-footer">
-                        {% include "partials/star_rating.html" with target_type="comment" object_id=comment.id avg_rating=comment.avg_rating rating_count=comment.rating_count user_rating=comment.user_rating %}
+                        {% include "partials/star_rating.html" with target_type="comment" object_id=item.id avg_rating=item.avg_rating rating_count=item.rating_count user_rating=item.user_rating %}
                     </div>
                 </article>
+                {% endif %}
                 {% empty %}
-                <p class="empty-state-text" id="no-comments-msg">No comments yet.</p>
+                <p class="empty-state-text" id="no-comments-msg">No responses yet. Be the first to share feedback!</p>
                 {% endfor %}
             </div>
         </section>

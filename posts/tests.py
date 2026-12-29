@@ -447,3 +447,101 @@ class FeedbackAndRatingTests(TestCase):
         csrf_token = self.client.get('/').cookies['csrftoken'].value
         res = self.client.post(f'/posts/{self.post.id}/like/', HTTP_X_CSRFTOKEN=csrf_token)
         self.assertEqual(res.status_code, 404)
+
+
+class GenuineFeedbackRankingTests(TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.creator = User.objects.create_user(
+            username='creator', email='creator@example.com', password='CreatorPass123!'
+        )
+        self.users = [
+            User.objects.create_user(username=f'u{i}', email=f'u{i}@example.com', password='UserPass123!')
+            for i in range(12)
+        ]
+        self.post = Post.objects.create(
+            title='Ranked Project',
+            body='Testing genuine feedback ranking.',
+            author=self.creator,
+        )
+        self.q1 = PostQuestion.objects.create(post=self.post, text='What works?', order=0)
+        self.q2 = PostQuestion.objects.create(post=self.post, text='What needs work?', order=1)
+
+    def _rate(self, obj, user, score):
+        ct = ContentType.objects.get_for_model(obj.__class__)
+        Rating.objects.create(user=user, content_type=ct, object_id=obj.id, score=score)
+
+    def test_bayesian_smoothing_prevents_single_five_star_dominance(self):
+        from .utils import compute_bayesian_rating
+        single_five = compute_bayesian_rating(rating_sum=5, rating_count=1)
+        ten_4_6 = compute_bayesian_rating(rating_sum=46, rating_count=10)
+        self.assertGreater(ten_4_6, single_five)
+
+    def test_depth_score_capped_at_word_cap(self):
+        from .utils import RANKING_WEIGHTS, attach_ratings, compute_genuineness_score
+        cap = RANKING_WEIGHTS['depth_word_cap']
+        at_cap = Comment.objects.create(post=self.post, author=self.users[0], content='word ' * cap)
+        way_over = Comment.objects.create(post=self.post, author=self.users[1], content='word ' * (cap * 3))
+        attach_ratings([at_cap, way_over], Comment, 'comment')
+        s1 = compute_genuineness_score(at_cap, 'comment')['genuineness_score']
+        s2 = compute_genuineness_score(way_over, 'comment')['genuineness_score']
+        self.assertEqual(s1, s2)
+
+    def test_genuine_sort_ranks_structured_and_detailed_above_driveby(self):
+        # Short drive-by comment with a single 5-star vote
+        driveby = Comment.objects.create(post=self.post, author=self.users[0], content='Cool!')
+        self._rate(driveby, self.users[1], 5)
+
+        # Detailed comment with 10 votes averaging 4.6 (six 5s + four 4s = 46)
+        detailed = Comment.objects.create(post=self.post, author=self.users[2], content='thoughtful ' * 120)
+        for u in self.users[:6]:
+            self._rate(detailed, u, 5)
+        for u in self.users[6:10]:
+            self._rate(detailed, u, 4)
+
+        # Unrated structured Q&A with 100 words
+        qa = StructuredFeedback.objects.create(post=self.post, author=self.users[3])
+        QuestionAnswer.objects.create(feedback=qa, question=self.q1, body='good ' * 50)
+        QuestionAnswer.objects.create(feedback=qa, question=self.q2, body='improve ' * 50)
+
+        # Default genuine sort: detailed (7.63) > qa (6.94) > driveby (5.52)
+        res = self.client.get(reverse('post_detail', args=[self.post.id]))
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.context['sort_mode'], 'genuine')
+        ranked = res.context['ranked_responses']
+        self.assertEqual([r.id for r in ranked], [detailed.id, qa.id, driveby.id])
+
+        # Highest rated sort (raw avg): driveby (5.0) > detailed (4.6) > qa (unrated)
+        res_rated = self.client.get(reverse('post_detail', args=[self.post.id]) + '?sort=rated')
+        self.assertEqual(res_rated.context['sort_mode'], 'rated')
+        self.assertEqual([r.id for r in res_rated.context['ranked_responses']], [driveby.id, detailed.id, qa.id])
+
+        # Invalid sort parameter falls back to genuine
+        res_bad = self.client.get(reverse('post_detail', args=[self.post.id]) + '?sort=nonsense')
+        self.assertEqual(res_bad.context['sort_mode'], 'genuine')
+
+        # Newest sort: qa created last
+        res_newest = self.client.get(reverse('post_detail', args=[self.post.id]) + '?sort=newest')
+        self.assertEqual(res_newest.context['sort_mode'], 'newest')
+        self.assertEqual(res_newest.context['ranked_responses'][0].id, qa.id)
+
+    def test_creator_helpful_toggle_permissions_and_boost(self):
+        c = Comment.objects.create(post=self.post, author=self.users[0], content='Helpful note')
+        csrf_token = self.client.get(reverse('post_detail', args=[self.post.id])).cookies['csrftoken'].value
+        url = reverse('toggle_helpful', args=[self.post.id, 'comment', c.id])
+
+        # Non-owner gets 404
+        self.client.force_login(self.users[1])
+        self.assertEqual(self.client.post(url, HTTP_X_CSRFTOKEN=csrf_token).status_code, 404)
+        c.refresh_from_db()
+        self.assertFalse(c.creator_helpful)
+
+        # Creator marks helpful -> boosts score
+        self.client.force_login(self.creator)
+        res = self.client.post(url, HTTP_X_CSRFTOKEN=csrf_token)
+        self.assertEqual(res.status_code, 302)
+        c.refresh_from_db()
+        self.assertTrue(c.creator_helpful)
+
+        detail = self.client.get(reverse('post_detail', args=[self.post.id]))
+        self.assertContains(detail, '[helpful]')
